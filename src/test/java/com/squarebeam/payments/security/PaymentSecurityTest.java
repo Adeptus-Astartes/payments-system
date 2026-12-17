@@ -1,0 +1,150 @@
+package com.squarebeam.payments.security;
+
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
+import com.squarebeam.payments.PaymentsApplication;
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.web.server.context.WebServerApplicationContext;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Instant;
+import java.util.Date;
+import java.util.UUID;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+class PaymentSecurityTest {
+    private static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:17-alpine");
+    private static final HttpClient client = HttpClient.newHttpClient();
+    private static final UUID owner = UUID.randomUUID();
+    private static final UUID order = UUID.randomUUID();
+    private static final UUID payment = UUID.randomUUID();
+    private static HttpServer issuer;
+    private static RSAKey key;
+    private static String issuerUrl;
+    private static ConfigurableApplicationContext app;
+    private static String base;
+
+    @BeforeAll
+    static void start() throws Exception {
+        key = new RSAKeyGenerator(2048).keyID("test").generate();
+        issuer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        issuerUrl = "http://127.0.0.1:" + issuer.getAddress().getPort();
+        json("/.well-known/openid-configuration", """
+                {"issuer":"%s","jwks_uri":"%s/keys"}
+                """.formatted(issuerUrl, issuerUrl));
+        json("/keys", new JWKSet(key.toPublicJWK()).toString());
+        issuer.start();
+        postgres.start();
+        app = new SpringApplicationBuilder(PaymentsApplication.class).run(
+                "--server.address=127.0.0.1", "--server.port=0",
+                "--PAYMENTS_JWT_ISSUER_URI=" + issuerUrl, "--PAYMENTS_JWT_AUDIENCE=payments",
+                "--PAYMENTS_DB_URL=" + postgres.getJdbcUrl(), "--PAYMENTS_DB_USER=" + postgres.getUsername(),
+                "--PAYMENTS_DB_PASSWORD=" + postgres.getPassword());
+        base = "http://127.0.0.1:" + ((WebServerApplicationContext) app).getWebServer().getPort();
+        JdbcClient jdbc = app.getBean(JdbcClient.class);
+        jdbc.sql("""
+                INSERT INTO orders (id, user_id, checkout_id, line_items, total_minor, currency, expires_at, status)
+                VALUES (?, ?, gen_random_uuid(), '[{"quantity":1}]', 1200, 'USD', now() + interval '1 hour', 'PENDING')
+                """).params(order, owner).update();
+        jdbc.sql("""
+                INSERT INTO payments (id, order_id, amount_minor, currency, provider, account, environment)
+                VALUES (?, ?, 1200, 'USD', 'stripe', 'test', 'SANDBOX')
+                """).params(payment, order).update();
+    }
+
+    private static void json(String path, String content) {
+        byte[] body = content.getBytes(UTF_8);
+        issuer.createContext(path, exchange -> {
+            try (exchange) {
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+    }
+
+    @AfterAll
+    static void stop() {
+        if (app != null) app.close();
+        client.close();
+        if (issuer != null) issuer.stop(0);
+        postgres.stop();
+    }
+
+    private JWTClaimsSet.Builder claims() {
+        return new JWTClaimsSet.Builder().issuer(issuerUrl).audience("payments").subject(owner.toString())
+                .expirationTime(Date.from(Instant.now().plusSeconds(300)));
+    }
+
+    private String sign(JWTClaimsSet.Builder claims, RSAKey signingKey) throws Exception {
+        var jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("test").build(), claims.build());
+        jwt.sign(new RSASSASigner(signingKey));
+        return jwt.serialize();
+    }
+
+    private int send(HttpRequest.Builder request, String token) throws Exception {
+        if (token != null) request.header("Authorization", "Bearer " + token);
+        return client.send(request.build(), HttpResponse.BodyHandlers.discarding()).statusCode();
+    }
+
+    private HttpRequest.Builder status() {
+        return HttpRequest.newBuilder(URI.create(base + "/v1/payments/" + payment));
+    }
+
+    private HttpRequest.Builder submit() {
+        return HttpRequest.newBuilder(URI.create(base + "/v1/payments"))
+                .header("Content-Type", "application/json")
+                .header("Idempotency-Key", UUID.randomUUID().toString())
+                .POST(HttpRequest.BodyPublishers.ofString("{\"orderId\":\"" + order + "\"}"));
+    }
+
+    @Test
+    void requiresBearerAuthenticationOnBothRoutes() throws Exception {
+        assertEquals(401, send(status(), null));
+        assertEquals(401, send(submit(), null));
+        assertEquals(401, send(status(), "invalid"));
+        assertEquals(200, send(HttpRequest.newBuilder(URI.create(base + "/actuator/health")), null));
+    }
+
+    @Test
+    void rejectsUntrustedTokens() throws Exception {
+        assertEquals(401, send(status(), sign(claims(), new RSAKeyGenerator(2048).generate())));
+        assertEquals(401, send(status(), sign(claims().issuer("https://other.invalid"), key)));
+        assertEquals(401, send(status(), sign(claims().audience("other"), key)));
+        assertEquals(401, send(status(), sign(claims().claim("aud", null), key)));
+        assertEquals(401, send(status(), sign(claims().notBeforeTime(Date.from(Instant.now().plusSeconds(180))), key)));
+        assertEquals(401, send(status(), sign(claims().expirationTime(new Date(0)), key)));
+        assertEquals(401, send(status(), sign(claims().expirationTime(null), key)));
+        assertEquals(401, send(status(), sign(claims().subject("1-1-1-1-1"), key)));
+        assertEquals(401, send(status(), sign(claims().subject(null), key)));
+    }
+
+    @Test
+    void usesSignedSubjectForBothOrderAndPaymentOwnership() throws Exception {
+        String valid = sign(claims(), key);
+        String foreign = sign(claims().subject(UUID.randomUUID().toString()).claim("user_id", owner.toString()), key);
+        assertEquals(200, send(status(), valid));
+        assertEquals(202, send(submit(), valid));
+        assertEquals(404, send(status(), foreign));
+        assertEquals(404, send(submit(), foreign));
+    }
+}

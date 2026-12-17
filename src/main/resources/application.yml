@@ -1,6 +1,13 @@
 spring:
   application:
     name: payments-system
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${PAYMENTS_JWT_ISSUER_URI}
+          audiences: ${PAYMENTS_JWT_AUDIENCE}
+          jws-algorithms: RS256
   datasource:
     url: ${PAYMENTS_DB_URL}
     username: ${PAYMENTS_DB_USER}
