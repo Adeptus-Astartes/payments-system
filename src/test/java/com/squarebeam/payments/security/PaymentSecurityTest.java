@@ -10,6 +10,7 @@ import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import com.squarebeam.payments.PaymentsApplication;
 import com.sun.net.httpserver.HttpServer;
+import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -33,6 +34,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 class PaymentSecurityTest {
     private static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:17-alpine");
@@ -150,6 +152,76 @@ class PaymentSecurityTest {
                 .header("Content-Type", "application/json")
                 .header("Idempotency-Key", UUID.randomUUID().toString())
                 .POST(HttpRequest.BodyPublishers.ofString("{\"orderId\":\"" + order + "\"}"));
+    }
+
+    private HttpRequest.Builder post(String path, String json) {
+        return HttpRequest.newBuilder(URI.create(base + "/v1/" + path))
+                .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(json));
+    }
+
+    private HttpRequest.Builder get(String path) {
+        return HttpRequest.newBuilder(URI.create(base + "/v1/" + path));
+    }
+
+    @Test
+    void createsOneServerPricedOrderAndRestrictsReadsToItsBuyer() throws Exception {
+        var json = JsonMapper.builder().build();
+        var buyer = sign(claims(), key);
+        var other = sign(claims().subject(UUID.randomUUID().toString()), key);
+        String product = "{\"productId\":\"studio-hour\"}";
+        assertEquals(401, send(post("checkouts", product), null));
+        assertEquals(401, send(get("orders/" + order), null));
+        assertEquals(400, send(post("checkouts", "{\"productId\":\"studio-hour\",\"totalMinor\":1}"), buyer));
+        assertEquals(404, send(post("checkouts", "{\"productId\":\"unknown\"}"), buyer));
+        var started = client.send(post("checkouts", product).header("Authorization", "Bearer " + buyer).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(201, started.statusCode());
+        var quote = json.readTree(started.body());
+        String id = quote.get("checkoutId").asString();
+        String body = "{\"checkoutId\":\"" + id + "\"}";
+        assertEquals(404, send(get("checkouts/" + id), other));
+        assertEquals(404, send(post("orders", body), other));
+        assertEquals(400, send(post("orders", body.replace("}", ",\"totalMinor\":1}")), buyer));
+        assertEquals(400, send(post("orders", body.replace("}", ",\"checkoutId\":\"" + id + "\"}")), buyer));
+        var request = post("orders", body).header("Authorization", "Bearer " + buyer).build();
+        var first = client.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        var second = client.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, first.join().statusCode());
+        assertEquals(200, second.join().statusCode());
+        assertEquals(first.join().body(), second.join().body());
+        String orderId = json.readTree(first.join().body()).get("orderId").asString();
+        var summary = client.send(get("orders/" + orderId).header("Authorization", "Bearer " + buyer).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, summary.statusCode());
+        var result = json.readTree(summary.body());
+        assertEquals("Studio session, 1 hour", result.get("description").asString());
+        assertEquals(4900, result.get("totalMinor").asInt());
+        assertEquals("USD", result.get("currency").asString());
+        assertEquals("PAYABLE", result.get("status").asString());
+        assertEquals(quote.get("expiresAt"), result.get("expiresAt"));
+        assertFalse(result.has("userId"));
+        assertEquals(404, send(get("orders/" + orderId), other));
+        assertEquals(404, send(get("orders/" + UUID.randomUUID()), buyer));
+        var jdbc = app.getBean(JdbcClient.class);
+        assertEquals(1, jdbc.sql("SELECT count(*) FROM orders WHERE checkout_id = ? AND user_id = ?")
+                .params(UUID.fromString(id), owner).query(Integer.class).single());
+    }
+
+    @Test
+    void rejectsExpiredQuotesAndAppliesLimitsBeforeWriting() throws Exception {
+        var jdbc = app.getBean(JdbcClient.class);
+        var id = jdbc.sql("""
+                INSERT INTO checkout_quotes (user_id, product_id, description, total_minor, currency, expires_at)
+                VALUES (?, 'studio-hour', 'Expired', 4900, 'USD', now() - interval '1 minute') RETURNING id
+                """).param(owner).query(UUID.class).single();
+        String token = sign(claims(), key);
+        String body = "{\"checkoutId\":\"" + id + "\"}";
+        assertEquals(409, send(post("orders", body), token));
+        denyRule = "per-user";
+        assertEquals(429, send(post("orders", body), token));
+        assertEquals(429, send(post("checkouts", "{\"productId\":\"studio-hour\"}"), token));
+        assertEquals(429, send(get("orders/" + order), token));
+        assertEquals(0, jdbc.sql("SELECT count(*) FROM orders WHERE checkout_id = ?").param(id).query(Integer.class).single());
     }
 
     @Test
