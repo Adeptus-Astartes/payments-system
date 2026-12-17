@@ -1,6 +1,10 @@
 package com.squarebeam.payments.security;
 
+import com.squarebeam.payments.ratelimit.RateLimitClient;
+import com.squarebeam.payments.ratelimit.RateLimitFilter;
+import com.squarebeam.payments.ratelimit.RateLimitProperties;
 import jakarta.servlet.DispatcherType;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -10,15 +14,17 @@ import org.springframework.security.oauth2.core.OAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.intercept.AuthorizationFilter;
 
 import java.util.UUID;
 
 import static org.springframework.security.config.Customizer.withDefaults;
 
 @Configuration(proxyBeanMethods = false)
+@EnableConfigurationProperties(RateLimitProperties.class)
 public class SecurityConfiguration {
     @Bean
-    SecurityFilterChain paymentSecurity(HttpSecurity http) throws Exception {
+    SecurityFilterChain paymentSecurity(HttpSecurity http, RateLimitClient limiter) throws Exception {
         return http
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 // Checkout only accepts bearer headers. Revisit this if cookie authentication is added.
@@ -29,6 +35,7 @@ public class SecurityConfiguration {
                         .requestMatchers("/v1/payments", "/v1/payments/**").authenticated()
                         .anyRequest().denyAll())
                 .oauth2ResourceServer(resource -> resource.jwt(withDefaults()))
+                .addFilterAfter(new RateLimitFilter(limiter), AuthorizationFilter.class)
                 .build();
     }
 
