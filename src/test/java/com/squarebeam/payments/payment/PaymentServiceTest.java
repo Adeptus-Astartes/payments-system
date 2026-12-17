@@ -1,5 +1,6 @@
 package com.squarebeam.payments.payment;
 
+import com.squarebeam.payments.idempotency.ApiRequestRepository;
 import com.squarebeam.payments.order.OrderRepository;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
@@ -40,7 +41,8 @@ class PaymentServiceTest {
         context.registerBean(DataSourceTransactionManager.class, () -> new DataSourceTransactionManager(ds));
         context.registerBean(PaymentService.Checkout.class, () -> order ->
                 new PaymentService.Provider("stripe", "merchant", Payment.Environment.SANDBOX));
-        context.register(Transactions.class, OrderRepository.class, PaymentRepository.class, PaymentService.class);
+        context.register(Transactions.class, OrderRepository.class, PaymentRepository.class,
+                ApiRequestRepository.class, PaymentService.class);
         context.refresh();
         service = context.getBean(PaymentService.class);
     }
@@ -93,6 +95,21 @@ class PaymentServiceTest {
             assertEquals(5, jdbc.sql("SELECT count(*) FROM api_requests WHERE user_id = ?")
                     .param(user).query(Integer.class).single());
         }
+    }
+
+    @Test
+    void sameKeyIsIndependentAcrossUsers() {
+        UUID first = UUID.randomUUID();
+        UUID second = UUID.randomUUID();
+        UUID firstOrder = order(first);
+        UUID secondOrder = order(second);
+        UUID key = UUID.randomUUID();
+
+        var a = service.submit(first, firstOrder, key);
+        var b = service.submit(second, secondOrder, key);
+        assertNotEquals(a.paymentId(), b.paymentId());
+        assertEquals(a, service.submit(first, firstOrder, key));
+        assertEquals(b, service.submit(second, secondOrder, key));
     }
 
     @Test
