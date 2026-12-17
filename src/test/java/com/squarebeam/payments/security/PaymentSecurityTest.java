@@ -12,6 +12,7 @@ import com.squarebeam.payments.PaymentsApplication;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
@@ -26,7 +27,9 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Instant;
 import java.util.Date;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -42,6 +45,16 @@ class PaymentSecurityTest {
     private static String issuerUrl;
     private static ConfigurableApplicationContext app;
     private static String base;
+    private static final List<String> checks = new CopyOnWriteArrayList<>();
+    private static volatile String denyRule;
+    private static volatile String failure;
+
+    @BeforeEach
+    void resetLimiter() {
+        checks.clear();
+        denyRule = null;
+        failure = null;
+    }
 
     @BeforeAll
     static void start() throws Exception {
@@ -52,10 +65,32 @@ class PaymentSecurityTest {
                 {"issuer":"%s","jwks_uri":"%s/keys"}
                 """.formatted(issuerUrl, issuerUrl));
         json("/keys", new JWKSet(key.toPublicJWK()).toString());
+        issuer.createContext("/ratelimiter.v1.RateLimitService/Check", exchange -> {
+            try (exchange) {
+                String request = new String(exchange.getRequestBody().readAllBytes(), UTF_8);
+                checks.add(request);
+                String rule = request.contains("\"user_id\"") ? "per-user"
+                        : request.contains("\"remote_address\"") ? "per-ip" : "global";
+                if (exchange.getRequestHeaders().containsKey("Authorization")) {
+                    exchange.sendResponseHeaders(400, -1);
+                    return;
+                }
+                String result = "{\"rule\":\"" + rule + "\",\"allowed\":true}";
+                if (rule.equals(denyRule)) {
+                    exchange.getResponseHeaders().set("Retry-After", "7");
+                    result = "{\"rule\":\"" + rule + "\"}";
+                }
+                byte[] body = (failure == null ? result : failure).getBytes(UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders("unavailable".equals(failure) ? 503 : 200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
         issuer.start();
         postgres.start();
         app = new SpringApplicationBuilder(PaymentsApplication.class).run(
                 "--server.address=127.0.0.1", "--server.port=0",
+                "--PAYMENTS_RATE_LIMIT_URL=" + issuerUrl,
                 "--PAYMENTS_JWT_ISSUER_URI=" + issuerUrl, "--PAYMENTS_JWT_AUDIENCE=payments",
                 "--PAYMENTS_DB_URL=" + postgres.getJdbcUrl(), "--PAYMENTS_DB_USER=" + postgres.getUsername(),
                 "--PAYMENTS_DB_PASSWORD=" + postgres.getPassword());
@@ -123,6 +158,7 @@ class PaymentSecurityTest {
         assertEquals(401, send(submit(), null));
         assertEquals(401, send(status(), "invalid"));
         assertEquals(200, send(HttpRequest.newBuilder(URI.create(base + "/actuator/health")), null));
+        assertEquals(List.of(), checks);
     }
 
     @Test
@@ -146,5 +182,45 @@ class PaymentSecurityTest {
         assertEquals(202, send(submit(), valid));
         assertEquals(404, send(status(), foreign));
         assertEquals(404, send(submit(), foreign));
+    }
+
+    @Test
+    void sendsOnlyGenericDescriptorsFromTrustedSources() throws Exception {
+        var request = submit().header("X-Forwarded-For", "192.0.2.10").header("X-User-Id", "vip");
+        assertEquals(202, send(request, sign(claims(), key)));
+        assertEquals(List.of(
+                "{\"entries\":{\"user_id\":\"" + owner + "\"}}",
+                "{\"entries\":{\"remote_address\":\"127.0.0.1\"}}",
+                "{\"entries\":{\"tenant\":\"global\"}}"), checks);
+    }
+
+    @Test
+    void stopsOnDenialBeforeCreatingAClaim() throws Exception {
+        var jdbc = app.getBean(JdbcClient.class);
+        String query = "SELECT count(*) FROM api_requests";
+        int before = jdbc.sql(query).query(Integer.class).single();
+        int expectedCalls = 0;
+        for (String rule : List.of("per-user", "per-ip", "global")) {
+            checks.clear();
+            denyRule = rule;
+            var request = submit().header("Authorization", "Bearer " + sign(claims(), key)).build();
+            var response = client.send(request, HttpResponse.BodyHandlers.discarding());
+            assertEquals(429, response.statusCode());
+            assertEquals("7", response.headers().firstValue("Retry-After").orElseThrow());
+            assertEquals(++expectedCalls, checks.size());
+        }
+        assertEquals(before, jdbc.sql(query).query(Integer.class).single());
+        assertEquals(429, send(status(), sign(claims(), key)));
+    }
+
+    @Test
+    void unavailableMalformedOrUnmatchedChecksFailClosed() throws Exception {
+        String token = sign(claims(), key);
+        for (String result : List.of("unavailable", "invalid", "{\"allowed\":true}",
+                "{\"allowed\":true,\"rule\":\"unexpected\"}")) {
+            failure = result;
+            assertEquals(503, send(submit(), token));
+            assertEquals(503, send(status(), token));
+        }
     }
 }
