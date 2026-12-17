@@ -1,6 +1,8 @@
 package com.squarebeam.payments.payment;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpHeaders;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -29,5 +31,21 @@ class PaymentTest {
         assertEquals(PAID, bound.transitionTo(PAID).state());
         assertThrows(IllegalStateException.class, () -> bound.transitionTo(REVIEW).bindProviderPayment("pi_other"));
         assertEquals(CREATING, payment.state());
+    }
+
+    @Test
+    void rejectsUntrustedInputBeforeCallingService() {
+        var controller = new PaymentController(null);
+        var headers = new HttpHeaders();
+        headers.add("Idempotency-Key", UUID.randomUUID().toString());
+        String field = "\"orderId\":\"" + UUID.randomUUID() + "\"";
+        String user = UUID.randomUUID().toString();
+        assertEquals(401, assertThrows(ResponseStatusException.class,
+                () -> controller.submit(null, headers, new byte[0])).getStatusCode().value());
+        for (String body : new String[]{"{}", "{" + field + ",\"amount\":1}", "{" + field + "," + field + "}",
+                "{" + field + "}{}", "{\"orderId\":\"1-1-1-1-1\"}"}) {
+            assertEquals(400, assertThrows(ResponseStatusException.class,
+                    () -> controller.submit(() -> user, headers, body.getBytes())).getStatusCode().value());
+        }
     }
 }
