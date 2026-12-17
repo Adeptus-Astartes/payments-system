@@ -195,6 +195,16 @@ class PaymentSecurityTest {
     }
 
     @Test
+    void usesOnlySignedClientAddressesBehindThePaymentsProxy() throws Exception {
+        var request = status().header("X-Real-IP", "192.0.2.99");
+        assertEquals(200, send(request, sign(claims().claim("client_ip", "192.0.2.1"), key)));
+        assertEquals("{\"entries\":{\"remote_address\":\"192.0.2.1\"}}", checks.get(1));
+        checks.clear();
+        assertEquals(401, send(status(), sign(claims().claim("client_ip", "example.invalid"), key)));
+        assertEquals(List.of(), checks);
+    }
+
+    @Test
     void stopsOnDenialBeforeCreatingAClaim() throws Exception {
         var jdbc = app.getBean(JdbcClient.class);
         String query = "SELECT count(*) FROM api_requests";
