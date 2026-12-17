@@ -2,6 +2,7 @@ package com.squarebeam.payments.payment;
 
 import com.squarebeam.payments.idempotency.ApiRequestRepository;
 import com.squarebeam.payments.order.OrderRepository;
+import com.squarebeam.payments.provider.ProviderOperationRepository;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -11,6 +12,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import java.util.ArrayList;
@@ -42,7 +44,7 @@ class PaymentServiceTest {
         context.registerBean(PaymentService.Checkout.class, () -> order ->
                 new PaymentService.Provider("stripe", "merchant", Payment.Environment.SANDBOX));
         context.register(Transactions.class, OrderRepository.class, PaymentRepository.class,
-                ApiRequestRepository.class, PaymentService.class);
+                ApiRequestRepository.class, ProviderOperationRepository.class, PaymentService.class);
         context.refresh();
         service = context.getBean(PaymentService.class);
     }
@@ -95,6 +97,31 @@ class PaymentServiceTest {
             assertEquals(5, jdbc.sql("SELECT count(*) FROM api_requests WHERE user_id = ?")
                     .param(user).query(Integer.class).single());
         }
+    }
+
+    @Test
+    void providerOperationRollsBackWithCheckoutAndRetryUsesFrozenPaymentData() {
+        UUID user = UUID.randomUUID();
+        UUID order = order(user);
+        UUID key = UUID.randomUUID();
+        var tx = new TransactionTemplate(context.getBean(DataSourceTransactionManager.class));
+        UUID rolledBack = tx.execute(status -> {
+            var accepted = service.submit(user, order, key);
+            status.setRollbackOnly();
+            return accepted.paymentId();
+        });
+        assertEquals(0, jdbc.sql("SELECT count(*) FROM provider_operations WHERE payment_id = ?")
+                .param(rolledBack).query(Integer.class).single());
+
+        UUID id = service.submit(user, order, key).paymentId();
+        assertNotEquals(rolledBack, id);
+        assertEquals("create:" + id, jdbc.sql("""
+                SELECT provider_key FROM provider_operations
+                WHERE payment_id = ? AND operation = 'CREATE' AND state = 'READY' AND attempts = 0
+                  AND request_parameters = jsonb_build_object(
+                    'paymentId', ?::uuid, 'orderId', ?::uuid, 'amountMinor', 1200, 'currency', 'USD',
+                    'provider', 'stripe', 'account', 'merchant', 'environment', 'SANDBOX')
+                """).params(id, id, order).query(String.class).single());
     }
 
     @Test

@@ -38,13 +38,6 @@ public class PaymentRepository {
                 INSERT INTO payment_transitions (payment_id, next_state, reason, correlation_id)
                 VALUES (?, 'CREATING', 'CHECKOUT_ACCEPTED', ?)
                 """).params(id, order.checkoutId()).update();
-        jdbc.sql("""
-                INSERT INTO provider_operations (payment_id, operation, provider_key, request_parameters)
-                SELECT id, 'CREATE', 'create:' || id, jsonb_build_object(
-                    'paymentId', id, 'orderId', order_id, 'amountMinor', amount_minor, 'currency', currency,
-                    'provider', provider, 'account', account, 'environment', environment)
-                FROM payments WHERE id = ?
-                """).param(id).update();
         return id;
     }
 }

@@ -4,6 +4,7 @@ import com.squarebeam.payments.idempotency.ApiRequest;
 import com.squarebeam.payments.idempotency.ApiRequestRepository;
 import com.squarebeam.payments.order.Order;
 import com.squarebeam.payments.order.OrderRepository;
+import com.squarebeam.payments.provider.ProviderOperationRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -31,13 +32,16 @@ public class PaymentService {
     private final OrderRepository orders;
     private final PaymentRepository payments;
     private final ApiRequestRepository requests;
+    private final ProviderOperationRepository operations;
     private final Optional<Checkout> checkout;
 
     public PaymentService(OrderRepository orders, PaymentRepository payments,
-                          ApiRequestRepository requests, Optional<Checkout> checkout) {
+                          ApiRequestRepository requests, ProviderOperationRepository operations,
+                          Optional<Checkout> checkout) {
         this.orders = orders;
         this.payments = payments;
         this.requests = requests;
+        this.operations = operations;
         this.checkout = checkout;
     }
 
@@ -81,7 +85,9 @@ public class PaymentService {
         if (!orders.markPending(order)) {
             throw new Conflict("STALE_QUOTE");
         }
-        return payments.create(order, provider);
+        UUID paymentId = payments.create(order, provider);
+        operations.enqueueCreate(paymentId);
+        return paymentId;
     }
 
     static class NotFound extends RuntimeException {}
