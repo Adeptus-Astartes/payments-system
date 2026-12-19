@@ -3,6 +3,8 @@ server:
   forward-headers-strategy: none
 
 payments:
+  sandbox:
+    account: ${PAYMENTS_SANDBOX_ACCOUNT:demo}
   rate-limit:
     url: ${PAYMENTS_RATE_LIMIT_URL:http://127.0.0.1:8080}
     timeout: ${PAYMENTS_RATE_LIMIT_TIMEOUT:500ms}

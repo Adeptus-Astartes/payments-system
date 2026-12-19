@@ -10,7 +10,6 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
-import java.util.Optional;
 import java.util.UUID;
 
 @Service
@@ -33,11 +32,11 @@ public class PaymentService {
     private final PaymentRepository payments;
     private final ApiRequestRepository requests;
     private final ProviderOperationRepository operations;
-    private final Optional<Checkout> checkout;
+    private final Checkout checkout;
 
     public PaymentService(OrderRepository orders, PaymentRepository payments,
                           ApiRequestRepository requests, ProviderOperationRepository operations,
-                          Optional<Checkout> checkout) {
+                          Checkout checkout) {
         this.orders = orders;
         this.payments = payments;
         this.requests = requests;
@@ -81,7 +80,7 @@ public class PaymentService {
         if (!order.isPayableAt(Instant.now())) {
             throw new Conflict("STALE_QUOTE");
         }
-        Provider provider = checkout.orElseThrow(CheckoutUnavailable::new).validateAndReserve(order);
+        Provider provider = checkout.validateAndReserve(order);
         if (!orders.markPending(order)) {
             throw new Conflict("STALE_QUOTE");
         }
@@ -91,5 +90,4 @@ public class PaymentService {
     }
 
     static class NotFound extends RuntimeException {}
-    static class CheckoutUnavailable extends RuntimeException {}
 }

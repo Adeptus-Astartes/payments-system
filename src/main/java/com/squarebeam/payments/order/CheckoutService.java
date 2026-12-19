@@ -13,7 +13,7 @@ public class CheckoutService {
                         Instant expiresAt, boolean expired, UUID orderId) {}
     public record Created(UUID orderId) {}
     public record Summary(UUID orderId, String description, long totalMinor, String currency,
-                          Instant expiresAt, OrderStatus status) {}
+                          Instant expiresAt, OrderStatus status, UUID paymentId) {}
 
     static class NotFound extends RuntimeException {}
     static class StaleQuote extends RuntimeException {}
@@ -67,10 +67,11 @@ public class CheckoutService {
 
     public Summary summary(UUID buyer, UUID orderId) {
         return jdbc.sql("""
-                SELECT id AS order_id, coalesce(line_items->0->>'description', 'Order') AS description,
-                       total_minor, currency, expires_at,
+                SELECT o.id AS order_id, coalesce(line_items->0->>'description', 'Order') AS description,
+                       o.total_minor, o.currency, o.expires_at, p.id AS payment_id,
                        CASE WHEN status = 'PAYABLE' AND expires_at <= now() THEN 'EXPIRED' ELSE status END AS status
-                FROM orders WHERE id = ? AND user_id = ?
+                FROM orders o LEFT JOIN payments p ON p.order_id = o.id
+                WHERE o.id = ? AND o.user_id = ?
                 """).params(orderId, buyer).query(Summary.class).optional().orElseThrow(NotFound::new);
     }
 }

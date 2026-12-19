@@ -51,8 +51,4 @@ public class PaymentController {
     @ExceptionHandler(PaymentService.NotFound.class)
     @ResponseStatus(HttpStatus.NOT_FOUND)
     void notFound() {}
-
-    @ExceptionHandler(PaymentService.CheckoutUnavailable.class)
-    @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
-    void unavailable() {}
 }

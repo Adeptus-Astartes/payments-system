@@ -1,6 +1,7 @@
 package com.squarebeam.payments.payment;
 
 import com.squarebeam.payments.idempotency.ApiRequestRepository;
+import com.squarebeam.payments.order.CheckoutService;
 import com.squarebeam.payments.order.OrderRepository;
 import com.squarebeam.payments.provider.ProviderOperationRepository;
 import org.flywaydb.core.Flyway;
@@ -41,9 +42,8 @@ class PaymentServiceTest {
         jdbc = JdbcClient.create(ds);
         context.registerBean(JdbcClient.class, () -> jdbc);
         context.registerBean(DataSourceTransactionManager.class, () -> new DataSourceTransactionManager(ds));
-        context.registerBean(PaymentService.Checkout.class, () -> order ->
-                new PaymentService.Provider("stripe", "merchant", Payment.Environment.SANDBOX));
-        context.register(Transactions.class, OrderRepository.class, PaymentRepository.class,
+        context.registerBean(SandboxCheckout.class, () -> new SandboxCheckout(jdbc, "merchant"));
+        context.register(Transactions.class, OrderRepository.class, PaymentRepository.class, CheckoutService.class,
                 ApiRequestRepository.class, ProviderOperationRepository.class, PaymentService.class);
         context.refresh();
         service = context.getBean(PaymentService.class);
@@ -56,12 +56,56 @@ class PaymentServiceTest {
     }
 
     private UUID order(UUID user) {
-        UUID id = UUID.randomUUID();
+        return order(user, "studio-hour");
+    }
+
+    private UUID order(UUID user, String product) {
+        var checkout = context.getBean(CheckoutService.class);
+        return checkout.create(user, checkout.start(user, product).checkoutId()).orderId();
+    }
+
+    @Test
+    void competingBuyersCanReserveTheLastUnitOnlyOnce() throws Exception {
         jdbc.sql("""
-                INSERT INTO orders (id, user_id, checkout_id, line_items, total_minor, currency, expires_at)
-                VALUES (?, ?, gen_random_uuid(), '[{"quantity":1}]', 1200, 'USD', now() + interval '1 hour')
-                """).params(id, user).update();
-        return id;
+                INSERT INTO products (id, description, unit_minor, currency, available_units)
+                VALUES ('limited', 'Last slot', 2500, 'USD', 1)
+                """).update();
+        var barrier = new CyclicBarrier(2);
+        var results = new ArrayList<Future<String>>();
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (int i = 0; i < 2; i++) {
+                UUID user = UUID.randomUUID();
+                UUID order = order(user, "limited");
+                results.add(pool.submit(() -> {
+                    barrier.await(10, TimeUnit.SECONDS);
+                    try {
+                        service.submit(user, order, UUID.randomUUID());
+                        return "ACCEPTED";
+                    } catch (PaymentService.Conflict conflict) {
+                        return conflict.getMessage();
+                    }
+                }));
+            }
+            var outcomes = new ArrayList<String>();
+            for (var result : results) outcomes.add(result.get(15, TimeUnit.SECONDS));
+            assertTrue(outcomes.contains("ACCEPTED"));
+            assertTrue(outcomes.contains("INVENTORY_UNAVAILABLE"));
+        }
+        assertEquals(0, jdbc.sql("SELECT available_units FROM products WHERE id = 'limited'").query(Integer.class).single());
+        assertEquals(1, jdbc.sql("SELECT count(*) FROM product_reservations WHERE product_id = 'limited'")
+                .query(Integer.class).single());
+    }
+
+    @Test
+    void changedPriceRequiresANewQuoteAndRollsBackClaim() {
+        jdbc.sql("INSERT INTO products VALUES ('repriced', 'Room', 1200, 'USD', 1)").update();
+        UUID buyer = UUID.randomUUID();
+        UUID order = order(buyer, "repriced");
+        jdbc.sql("UPDATE products SET unit_minor = 1500 WHERE id = 'repriced'").update();
+        var conflict = assertThrows(PaymentService.Conflict.class, () -> service.submit(buyer, order, UUID.randomUUID()));
+        assertEquals("STALE_QUOTE", conflict.getMessage());
+        assertEquals(0, jdbc.sql("SELECT count(*) FROM api_requests WHERE user_id = ?").param(buyer).query(Integer.class).single());
+        assertEquals(1, jdbc.sql("SELECT available_units FROM products WHERE id = 'repriced'").query(Integer.class).single());
     }
 
     @Test
@@ -85,6 +129,9 @@ class PaymentServiceTest {
             }
             UUID id = accepted.paymentId();
             assertEquals(PaymentState.CREATING, service.status(user, id).status());
+            assertEquals(id, context.getBean(CheckoutService.class).summary(user, order).paymentId());
+            assertEquals(1, jdbc.sql("SELECT count(*) FROM product_reservations WHERE order_id = ?")
+                    .param(order).query(Integer.class).single());
             assertThrows(PaymentService.NotFound.class, () -> service.status(UUID.randomUUID(), id));
             assertEquals(1, jdbc.sql("SELECT count(*) FROM provider_operations WHERE payment_id = ? AND operation = 'CREATE'")
                     .param(id).query(Integer.class).single());
@@ -113,13 +160,15 @@ class PaymentServiceTest {
         assertEquals(0, jdbc.sql("SELECT count(*) FROM provider_operations WHERE payment_id = ?")
                 .param(rolledBack).query(Integer.class).single());
 
+        assertEquals(0, jdbc.sql("SELECT count(*) FROM product_reservations WHERE order_id = ?")
+                .param(order).query(Integer.class).single());
         UUID id = service.submit(user, order, key).paymentId();
         assertNotEquals(rolledBack, id);
         assertEquals("create:" + id, jdbc.sql("""
                 SELECT provider_key FROM provider_operations
                 WHERE payment_id = ? AND operation = 'CREATE' AND state = 'READY' AND attempts = 0
                   AND request_parameters = jsonb_build_object(
-                    'paymentId', ?::uuid, 'orderId', ?::uuid, 'amountMinor', 1200, 'currency', 'USD',
+                    'paymentId', ?::uuid, 'orderId', ?::uuid, 'amountMinor', 4900, 'currency', 'USD',
                     'provider', 'stripe', 'account', 'merchant', 'environment', 'SANDBOX')
                 """).params(id, id, order).query(String.class).single());
     }
