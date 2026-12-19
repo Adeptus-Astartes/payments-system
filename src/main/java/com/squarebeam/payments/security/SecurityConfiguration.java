@@ -28,9 +28,10 @@ public class SecurityConfiguration {
         return http
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 // Checkout only accepts bearer headers. Revisit this if cookie authentication is added.
-                .csrf(csrf -> csrf.ignoringRequestMatchers("/v1/payments", "/v1/orders", "/v1/checkouts"))
+                .csrf(csrf -> csrf.ignoringRequestMatchers("/v1/payments", "/v1/orders", "/v1/checkouts", "/webhooks/stripe"))
                 .authorizeHttpRequests(auth -> auth
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
+                        .requestMatchers(org.springframework.http.HttpMethod.POST, "/webhooks/stripe").permitAll()
                         .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
                         .requestMatchers("/v1/payments/**", "/v1/orders/**", "/v1/checkouts/**").authenticated()
                         .anyRequest().denyAll())

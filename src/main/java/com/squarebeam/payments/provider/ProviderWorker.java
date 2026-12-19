@@ -21,16 +21,18 @@ class ProviderWorker {
     private final TransactionTemplate tx;
     private final PaymentProvider provider;
     private final String account;
+    private final WebhookInbox inbox;
 
     ProviderWorker(JdbcClient jdbc, TransactionTemplate tx, PaymentProvider provider, String account) {
         this.jdbc = jdbc;
         this.tx = tx;
         this.provider = provider;
         this.account = account;
+        this.inbox = new WebhookInbox(jdbc, account);
     }
 
     Job claim() {
-        return jdbc.sql("""
+        Job job = jdbc.sql("""
                 WITH due AS (
                   SELECT op.payment_id, op.operation, p.order_id, p.amount_minor, p.currency,
                          p.provider_payment_id, o.expires_at
@@ -40,7 +42,10 @@ class ProviderWorker {
                     AND o.status = 'PENDING'
                     AND ((op.operation = 'CREATE' AND p.state = 'CREATING' AND p.provider_payment_id IS NULL)
                       OR (op.operation = 'SYNC' AND p.state = 'PENDING'))
-                    AND ((op.state IN ('READY','RETRY') AND op.next_retry_at <= now())
+                    AND ((op.state IN ('READY','RETRY') AND (op.next_retry_at <= now()
+                        OR EXISTS (SELECT 1 FROM webhook_inbox w WHERE w.provider = p.provider
+                            AND w.account = p.account AND w.environment = p.environment
+                            AND w.object_id = p.provider_payment_id AND w.state = 'READY')))
                       OR (op.state = 'IN_PROGRESS' AND op.lease_until <= now()))
                   ORDER BY op.next_retry_at LIMIT 1 FOR UPDATE OF op SKIP LOCKED
                 )
@@ -52,6 +57,13 @@ class ProviderWorker {
                     op.operation, op.provider_key, op.lease_token, op.attempts, d.expires_at <= now() AS expired,
                     op.first_attempt_at <= now() - interval '23 hours' AS past_deadline
                 """).param(account).query(Job.class).optional().orElse(null);
+        if (job != null && !job.creating()) inbox.claim(job.externalId(), job.leaseToken());
+        return job;
+    }
+
+    @Scheduled(fixedDelay = 1000)
+    public void reconcileInbox() {
+        inbox.reconcileUnboundAndTerminal();
     }
 
     @Scheduled(fixedDelay = 500)
@@ -81,22 +93,25 @@ class ProviderWorker {
                     case CAPTURED -> finish(job, "PAID", job.externalId());
                     case CANCELED -> finish(job, "CANCELED", job.externalId());
                     case REVIEW -> finish(job, "REVIEW", job.externalId());
-                    case PROCESSING, READY -> retry(job, 5);
+                    case PROCESSING, READY -> retry(job, 5, "PROCESSED");
                 }
             }
         } catch (PaymentProvider.Retry retry) {
-            retry(job, 1 << Math.min(8, job.attempts()));
+            retry(job, 1 << Math.min(8, job.attempts()), "RETRY");
         } catch (PaymentProvider.Mismatch mismatch) {
             finish(job, "REVIEW", job.externalId());
         }
     }
 
-    private void retry(Job job, int seconds) {
-        jdbc.sql("""
-                UPDATE provider_operations SET state = 'RETRY', lease_token = NULL, lease_until = NULL,
-                    next_retry_at = now() + ? * interval '1 second'
-                WHERE payment_id = ? AND operation = ? AND lease_token = ? AND lease_until > now()
-                """).params(seconds, job.paymentId(), job.operation(), job.leaseToken()).update();
+    private void retry(Job job, int seconds, String outcome) {
+        tx.executeWithoutResult(ignored -> {
+            int won = jdbc.sql("""
+                    UPDATE provider_operations SET state = 'RETRY', lease_token = NULL, lease_until = NULL,
+                        next_retry_at = now() + ? * interval '1 second'
+                    WHERE payment_id = ? AND operation = ? AND lease_token = ? AND lease_until > clock_timestamp()
+                    """).params(seconds, job.paymentId(), job.operation(), job.leaseToken()).update();
+            if (won == 1 && !job.creating()) inbox.complete(job.leaseToken(), outcome, seconds);
+        });
     }
 
     void finish(Job job, String state, String binding) {
@@ -126,7 +141,20 @@ class ProviderWorker {
                     INSERT INTO payment_transitions (payment_id, previous_state, next_state, reason, correlation_id)
                     VALUES (?, ?, ?, ?, ?)
                     """).params(job.paymentId(), previous, next, "STRIPE_" + job.operation(), job.leaseToken()).update();
-            if (next.equals("PENDING")) {
+            if (next.equals("REVIEW")) {
+                org.slf4j.LoggerFactory.getLogger(ProviderWorker.class)
+                        .error("Stripe payment {} requires review, operation {}", job.paymentId(), job.operation());
+            }
+            if (!job.creating()) {
+                inbox.complete(job.leaseToken(), next.equals("REVIEW") ? "QUARANTINED" : "PROCESSED", 0);
+            }
+            if (next.equals("PAID")) {
+                jdbc.sql("""
+                        INSERT INTO outbox(aggregate_id, version, type, schema_version, payload)
+                        VALUES (?, 1, 'PaymentCaptured', 1,
+                            jsonb_build_object('orderId', ?, 'paymentId', ?, 'amountMinor', ?, 'currency', ?))
+                        """).params(job.orderId(), job.orderId(), job.paymentId(), job.amountMinor(), job.currency()).update();
+            } else if (next.equals("PENDING")) {
                 jdbc.sql("""
                         INSERT INTO provider_operations(payment_id, operation, provider_key, request_parameters)
                         VALUES (?, 'SYNC', ?, '{}')

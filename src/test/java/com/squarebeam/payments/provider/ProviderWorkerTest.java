@@ -26,6 +26,7 @@ class ProviderWorkerTest {
     volatile String status = "requires_payment_method";
     volatile int captured = 4900;
     volatile boolean fail;
+    volatile String chargeOverride;
     HttpServer server;
     StripeSandbox stripe;
     ProviderWorker worker;
@@ -64,8 +65,9 @@ class ProviderWorkerTest {
                          "metadata":{"paymentId":"%s","orderId":"%s"},"client_secret":"pi_test_secret_example",
                          "amount_received":4900,"latest_charge":{"amount":4900,"currency":"usd","livemode":false,
                          "payment_intent":"pi_test","amount_captured":%d,"amount_refunded":0,
-                         "paid":true,"captured":true,"disputed":false}}
+                         "status":"succeeded","refunded":false,"paid":true,"captured":true,"disputed":false}}
                         """.formatted(status, payment, order, captured).replace("pi_test", "pi_" + payment.toString().replace("-", ""));
+                if (chargeOverride != null) body = body.replace(chargeOverride + "false", chargeOverride + "true");
                 byte[] bytes = body.getBytes(UTF_8);
                 exchange.sendResponseHeaders(fail && path.equals("/v1/payment_intents") ? 500 : 200, bytes.length);
                 exchange.getResponseBody().write(bytes);
@@ -83,6 +85,84 @@ class ProviderWorkerTest {
 
     String state() {
         return jdbc.sql("SELECT state FROM payments WHERE id = ?").param(payment).query(String.class).single();
+    }
+
+    String intentId() {
+        return "pi_" + payment.toString().replace("-", "");
+    }
+
+    void deliver(String suffix, String type) {
+        jdbc.sql("""
+                INSERT INTO webhook_inbox(provider, account, environment, event_id, object_id, event_type)
+                VALUES ('stripe','acct_test','SANDBOX',?,?,?)
+                """).params("evt_" + suffix + payment, intentId(), "payment_intent." + type).update();
+    }
+
+    String inboxState(String suffix) {
+        return jdbc.sql("SELECT state FROM webhook_inbox WHERE event_id = ?")
+                .param("evt_" + suffix + payment).query(String.class).single();
+    }
+
+    int captures() {
+        return jdbc.sql("""
+                SELECT count(*) FROM outbox WHERE aggregate_id = ? AND type = 'PaymentCaptured'
+                  AND payload->>'paymentId' = ?
+                """).params(order, payment.toString()).query(Integer.class).single();
+    }
+
+    @Test void webhookWakesVerifierWithoutTrustingReportedStatus() {
+        deliver("early", "succeeded");
+        worker.reconcileInbox();
+        assertEquals("RETRY", inboxState("early"));
+        worker.run();
+        worker.run();
+        assertEquals("PENDING", state());
+        assertEquals(0, captures());
+        assertEquals("PROCESSED", inboxState("early"));
+        jdbc.sql("UPDATE provider_operations SET next_retry_at = now() + interval '1 hour' WHERE payment_id = ?")
+                .param(payment).update();
+        status = "succeeded";
+        deliver("one", "succeeded");
+        deliver("two", "succeeded");
+        worker.run();
+        assertEquals("PAID", state());
+        assertEquals("PROCESSED", inboxState("one"));
+        assertEquals("PROCESSED", inboxState("two"));
+        deliver("late", "payment_failed");
+        worker.reconcileInbox();
+        assertEquals("PROCESSED", inboxState("late"));
+        assertEquals("PAID", state());
+        assertEquals(1, captures());
+    }
+
+    @Test void outboxFailureRollsBackCaptureAndRecoveryFencesOldLease() {
+        worker.run();
+        deliver("one", "succeeded");
+        var job = tx.execute(ignored -> worker.claim());
+        jdbc.sql("INSERT INTO outbox(aggregate_id,version,type,schema_version,payload) VALUES (?,1,'PaymentCaptured',1,'{}')")
+                .param(order).update();
+        assertThrows(org.springframework.dao.DuplicateKeyException.class,
+                () -> worker.finish(job, "PAID", intentId()));
+        assertEquals("PENDING", state());
+        assertEquals("IN_PROGRESS", inboxState("one"));
+        jdbc.sql("DELETE FROM outbox WHERE aggregate_id = ?").param(order).update();
+        jdbc.sql("UPDATE provider_operations SET lease_until = now() WHERE lease_token = ?").param(job.leaseToken()).update();
+        jdbc.sql("UPDATE webhook_inbox SET lease_until = now() WHERE lease_token = ?").param(job.leaseToken()).update();
+        status = "succeeded";
+        worker.run();
+        worker.finish(job, "CANCELED", intentId());
+        assertEquals("PROCESSED", inboxState("one"));
+        assertEquals(1, captures());
+        assertEquals("PAID", state());
+    }
+
+    @Test void unmatchedEventIsQuarantinedWithoutBindingFromMetadata() {
+        deliver("unknown", "succeeded");
+        jdbc.sql("UPDATE webhook_inbox SET attempts = 6 WHERE object_id = ?").param(intentId()).update();
+        worker.reconcileInbox();
+        assertEquals("QUARANTINED", inboxState("unknown"));
+        assertEquals("CREATING", state());
+        assertEquals(0, captures());
     }
 
     @Test void retryBindAuthorizeAndVerifyCapture() {
@@ -105,6 +185,7 @@ class ProviderWorkerTest {
         status = "succeeded";
         worker.run();
         assertEquals("PAID", state());
+        assertEquals(1, captures());
         assertEquals(404, controller.checkout(owner::toString, payment).getStatusCode().value());
     }
 
@@ -116,8 +197,24 @@ class ProviderWorkerTest {
         worker.run();
         status = "succeeded";
         captured = 1;
+        deliver("partial", "succeeded");
+        worker.run();
+        assertEquals("QUARANTINED", inboxState("partial"));
+        assertEquals(0, captures());
+        assertEquals("REVIEW", state());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"\"disputed\":", "\"refunded\":"})
+    void disputedOrRefundedChargeCannotUnlockOrder(String override) {
+        worker.run();
+        status = "succeeded";
+        chargeOverride = override;
+        deliver("unsafe", "succeeded");
         worker.run();
         assertEquals("REVIEW", state());
+        assertEquals("QUARANTINED", inboxState("unsafe"));
+        assertEquals(0, captures());
     }
 
     @Test void cancellationClosesOrder() {

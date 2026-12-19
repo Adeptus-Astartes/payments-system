@@ -6,6 +6,7 @@ payments:
   stripe:
     enabled: ${PAYMENTS_STRIPE_ENABLED:false}
     secret: ${PAYMENTS_STRIPE_SECRET:}
+    webhook-secrets: ${PAYMENTS_STRIPE_WEBHOOK_SECRETS:}
   sandbox:
     account: ${PAYMENTS_SANDBOX_ACCOUNT:demo}
   rate-limit:

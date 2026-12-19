@@ -90,7 +90,8 @@ final class StripeSandbox implements PaymentProvider, AutoCloseable {
     private Intent parse(Purchase p, JsonNode intent) {
         var metadata = intent.path("metadata");
         String id = intent.path("id").asString("");
-        if (!matches(p, intent) || !id.matches("pi_[a-zA-Z0-9]+")
+        if (intent.hasNonNull("on_behalf_of") || intent.hasNonNull("transfer_data")
+                || !matches(p, intent) || !id.matches("pi_[a-zA-Z0-9]+")
                 || (p.externalId() != null && !id.equals(p.externalId()))
                 || !p.paymentId().toString().equals(metadata.path("paymentId").asString(""))
                 || !p.orderId().toString().equals(metadata.path("orderId").asString(""))) throw new Mismatch();
@@ -102,6 +103,8 @@ final class StripeSandbox implements PaymentProvider, AutoCloseable {
             case "succeeded" -> {
                 var charge = intent.path("latest_charge");
                 yield matches(p, charge) && id.equals(charge.path("payment_intent").asString(""))
+                        && "succeeded".equals(charge.path("status").asString(""))
+                        && !charge.path("refunded").asBoolean(true)
                         && intent.path("amount_received").asLong(-1) == p.amountMinor()
                         && charge.path("amount_captured").asLong(-1) == p.amountMinor()
                         && charge.path("amount_refunded").asLong(-1) == 0
