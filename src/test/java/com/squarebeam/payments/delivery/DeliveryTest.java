@@ -26,15 +26,7 @@ class DeliveryTest {
     static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:17-alpine");
     static final KafkaContainer broker = new KafkaContainer("apache/kafka:4.4.0");
     static final Map<UUID, PaymentProvider.Status> outcomes = new ConcurrentHashMap<>();
-    static final PaymentProvider provider = new PaymentProvider() {
-        public Intent create(Purchase purchase, String key) { throw new AssertionError(); }
-        public Intent cancel(Purchase purchase, String key) { throw new AssertionError(); }
-        public Intent retrieve(Purchase purchase) {
-            var status = outcomes.get(purchase.paymentId());
-            if (status == null) throw new Retry();
-            return new Intent(purchase.externalId(), status, null);
-        }
-    };
+    static final PaymentProvider provider = DeliveryFixture.provider(outcomes::get);
     static ConfigurableApplicationContext first, second;
     static JdbcClient jdbc;
     static KafkaTemplate<String, String> kafka;
@@ -75,19 +67,7 @@ class DeliveryTest {
 
     void seed(PaymentProvider.Status status, boolean due) {
         outcomes.put(payment, status);
-        jdbc.sql("""
-                INSERT INTO orders(id,user_id,checkout_id,line_items,total_minor,currency,expires_at,status)
-                VALUES (?,gen_random_uuid(),gen_random_uuid(),'[{},{}]',4900,'USD',now()+interval '1 hour','PAID')
-                """).param(order).update();
-        jdbc.sql("""
-                INSERT INTO payments(id,order_id,amount_minor,currency,provider,account,environment,provider_payment_id,state)
-                VALUES (?,?,4900,'USD','stripe','acct_test','SANDBOX',?,'PAID')
-                """).params(payment, order, "pi_" + payment).update();
-        jdbc.sql("""
-                INSERT INTO outbox(event_id,aggregate_id,version,type,schema_version,payload,next_attempt_at)
-                VALUES (?,?,1,'PaymentCaptured',1,jsonb_build_object('orderId',?,'paymentId',?,'amountMinor',4900,'currency','USD'),
-                    CASE WHEN ? THEN now() ELSE now()+interval '1 hour' END)
-                """).params(event, order, order, payment, due).update();
+        DeliveryFixture.seed(jdbc, capture, due);
     }
 
     static void await(BooleanSupplier done) throws InterruptedException {
