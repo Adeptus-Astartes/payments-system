@@ -3,6 +3,9 @@ server:
   forward-headers-strategy: none
 
 payments:
+  delivery:
+    enabled: ${PAYMENTS_DELIVERY_ENABLED:false}
+    local: ${PAYMENTS_KAFKA_LOCAL:false}
   stripe:
     enabled: ${PAYMENTS_STRIPE_ENABLED:false}
     secret: ${PAYMENTS_STRIPE_SECRET:}
@@ -14,6 +17,12 @@ payments:
     timeout: ${PAYMENTS_RATE_LIMIT_TIMEOUT:500ms}
 
 spring:
+  kafka:
+    bootstrap-servers: ${PAYMENTS_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+  task:
+    scheduling:
+      pool:
+        size: 4
   application:
     name: payments-system
   security:
@@ -27,14 +36,6 @@ spring:
     url: ${PAYMENTS_DB_URL}
     username: ${PAYMENTS_DB_USER}
     password: ${PAYMENTS_DB_PASSWORD}
-  kafka:
-    bootstrap-servers: ${PAYMENTS_KAFKA_BOOTSTRAP_SERVERS}
-    producer:
-      acks: all
-    consumer:
-      enable-auto-commit: false
-    listener:
-      ack-mode: record
 
 management:
   endpoints:

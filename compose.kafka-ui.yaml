@@ -1,0 +1,27 @@
+# Start with the local broker running on port 9092 (Docker Desktop).
+# docker compose -f compose.kafka-ui.yaml up -d
+# Open http://localhost:8082 and select payments > Topics > payments.events.v1.
+# Stop the dashboard and relay without stopping Kafka:
+# docker compose -f compose.kafka-ui.yaml down
+name: payments-kafka-ui
+
+services:
+  # Kafka advertises localhost:9092. Share a loopback relay with the UI
+  # so the existing Docker Desktop broker can keep its host listener.
+  broker-relay:
+    image: alpine/socat@sha256:9377a8c05fe81402d2f68885eb417d485c02c1456b9ca6b8b60ce09064252908
+    command: ["TCP4-LISTEN:9092,bind=127.0.0.1,reuseaddr,fork", "TCP4:host.docker.internal:9092"]
+    ports:
+      - "127.0.0.1:8082:8080"
+    restart: unless-stopped
+
+  kafka-ui:
+    image: ghcr.io/kafbat/kafka-ui:v1.5.0
+    network_mode: service:broker-relay
+    environment:
+      KAFKA_CLUSTERS_0_NAME: payments
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: "127.0.0.1:9092"
+      KAFKA_CLUSTERS_0_READONLY: "true"
+      DYNAMIC_CONFIG_ENABLED: "false"
+      JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv4Stack=true"
+    restart: unless-stopped

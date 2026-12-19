@@ -21,6 +21,13 @@ class StripeConfiguration {
     }
 
     @Bean
+    @ConditionalOnProperty(name = "payments.delivery.enabled", havingValue = "true")
+    StripeChargeAudit stripeChargeAudit(JdbcClient jdbc, StripeSandbox stripe,
+                                        @Value("${payments.sandbox.account}") String account) {
+        return new StripeChargeAudit(jdbc, stripe, account);
+    }
+
+    @Bean
     ProviderWorker providerWorker(JdbcClient jdbc, TransactionTemplate tx, PaymentProvider stripe,
                                   @Value("${payments.sandbox.account}") String account) {
         return new ProviderWorker(jdbc, tx, stripe, account);

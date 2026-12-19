@@ -68,6 +68,13 @@ class ProviderWorkerTest {
                          "status":"succeeded","refunded":false,"paid":true,"captured":true,"disputed":false}}
                         """.formatted(status, payment, order, captured).replace("pi_test", "pi_" + payment.toString().replace("-", ""));
                 if (chargeOverride != null) body = body.replace(chargeOverride + "false", chargeOverride + "true");
+                if (path.equals("/v1/charges")) {
+                    boolean more = !exchange.getRequestURI().getQuery().contains("starting_after=ch_first");
+                    body = """
+                            {"has_more":%s,"data":[{"id":"%s","livemode":false,"captured":true,
+                             "payment_intent":"%s","amount_captured":4900,"currency":"usd"}]}
+                            """.formatted(more, more ? "ch_first" : "ch_last", intentId());
+                }
                 byte[] bytes = body.getBytes(UTF_8);
                 exchange.sendResponseHeaders(fail && path.equals("/v1/payment_intents") ? 500 : 200, bytes.length);
                 exchange.getResponseBody().write(bytes);
@@ -163,6 +170,19 @@ class ProviderWorkerTest {
         assertEquals("QUARANTINED", inboxState("unknown"));
         assertEquals("CREATING", state());
         assertEquals(0, captures());
+    }
+
+    @Test void chargeAuditResumesAcrossReplicas() {
+        worker.run();
+        status = "succeeded";
+        worker.run();
+        new StripeChargeAudit(jdbc, stripe, "acct_test").scan();
+        assertEquals("ch_first", jdbc.sql("SELECT after_charge FROM stripe_charge_audit").query(String.class).single());
+        new StripeChargeAudit(jdbc, stripe, "acct_test").scan();
+        assertTrue(jdbc.sql("""
+                SELECT after_charge IS NULL AND next_page_at > now() + interval '23 hours' FROM stripe_charge_audit
+                """).query(Boolean.class).single());
+        assertEquals(1, captures());
     }
 
     @Test void retryBindAuthorizeAndVerifyCapture() {
