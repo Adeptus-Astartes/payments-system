@@ -5,6 +5,7 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.security.web.util.matcher.OrRequestMatcher;
 import org.springframework.security.web.util.matcher.RequestMatcher;
 import org.springframework.web.filter.OncePerRequestFilter;
 
@@ -15,7 +16,8 @@ import java.util.UUID;
 import static org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher.pathPattern;
 
 public final class RateLimitFilter extends OncePerRequestFilter {
-    private static final RequestMatcher PAYMENTS = pathPattern("/v1/payments/**");
+    private static final RequestMatcher CHECKOUT = new OrRequestMatcher(
+            pathPattern("/v1/payments/**"), pathPattern("/v1/orders/**"), pathPattern("/v1/checkouts/**"));
     private final RateLimitClient client;
 
     public RateLimitFilter(RateLimitClient client) {
@@ -24,7 +26,7 @@ public final class RateLimitFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return !PAYMENTS.matches(request);
+        return !CHECKOUT.matches(request);
     }
 
     @Override
