@@ -3,6 +3,9 @@ server:
   forward-headers-strategy: none
 
 payments:
+  stripe:
+    enabled: ${PAYMENTS_STRIPE_ENABLED:false}
+    secret: ${PAYMENTS_STRIPE_SECRET:}
   sandbox:
     account: ${PAYMENTS_SANDBOX_ACCOUNT:demo}
   rate-limit:
