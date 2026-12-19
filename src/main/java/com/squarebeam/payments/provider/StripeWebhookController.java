@@ -56,7 +56,11 @@ class StripeWebhookController {
         if (raw.length > LIMIT) return ResponseEntity.status(413).build();
         try {
             String body = UTF_8.newDecoder().decode(ByteBuffer.wrap(raw)).toString();
-            if (!verified(body, request.getHeader("Stripe-Signature"))) return ResponseEntity.badRequest().build();
+            if (!verified(body, request.getHeader("Stripe-Signature"))) {
+                org.slf4j.LoggerFactory.getLogger(StripeWebhookController.class)
+                        .warn("Rejected Stripe webhook signature for account {}", account);
+                return ResponseEntity.badRequest().build();
+            }
             var event = json.readTree(body);
             if (!event.path("object").asString("").equals("event") || !event.path("livemode").isBoolean()
                     || event.path("livemode").asBoolean() || event.hasNonNull("context")

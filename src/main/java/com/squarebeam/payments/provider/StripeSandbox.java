@@ -58,6 +58,12 @@ final class StripeSandbox implements PaymentProvider, AutoCloseable {
         }
     }
 
+    JsonNode charges(String after) {
+        verifyAccount();
+        if (after != null && !after.matches("ch_[a-zA-Z0-9]+")) throw new Mismatch();
+        return request("charges?limit=100" + (after == null ? "" : "&starting_after=" + after), null, null);
+    }
+
     @Override public Intent create(Purchase p, String key) {
         verifyAccount();
         String body = "amount=" + p.amountMinor() + "&currency=" + p.currency().toLowerCase(Locale.ROOT)
