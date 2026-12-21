@@ -87,9 +87,18 @@ final class StripeSandbox implements PaymentProvider, AutoCloseable {
         return "payment_intents/" + p.externalId();
     }
 
+    // Numeric and boolean coercion can turn a malformed charge into an apparent full capture.
+    private static boolean amount(JsonNode field, long expected) {
+        return field.isIntegralNumber() && field.canConvertToLong() && field.asLong() == expected;
+    }
+
+    private static boolean flag(JsonNode field, boolean expected) {
+        return field.isBoolean() && field.booleanValue() == expected;
+    }
+
     private boolean matches(Purchase p, JsonNode object) {
-        return object.path("livemode").isBoolean() && !object.path("livemode").asBoolean()
-                && object.path("amount").asLong(-1) == p.amountMinor()
+        return flag(object.path("livemode"), false)
+                && amount(object.path("amount"), p.amountMinor())
                 && p.currency().equalsIgnoreCase(object.path("currency").asString(""));
     }
 
@@ -110,12 +119,12 @@ final class StripeSandbox implements PaymentProvider, AutoCloseable {
                 var charge = intent.path("latest_charge");
                 yield matches(p, charge) && id.equals(charge.path("payment_intent").asString(""))
                         && "succeeded".equals(charge.path("status").asString(""))
-                        && !charge.path("refunded").asBoolean(true)
-                        && intent.path("amount_received").asLong(-1) == p.amountMinor()
-                        && charge.path("amount_captured").asLong(-1) == p.amountMinor()
-                        && charge.path("amount_refunded").asLong(-1) == 0
-                        && charge.path("paid").asBoolean(false) && charge.path("captured").asBoolean(false)
-                        && !charge.path("disputed").asBoolean(true)
+                        && flag(charge.path("refunded"), false)
+                        && amount(intent.path("amount_received"), p.amountMinor())
+                        && amount(charge.path("amount_captured"), p.amountMinor())
+                        && amount(charge.path("amount_refunded"), 0)
+                        && flag(charge.path("paid"), true) && flag(charge.path("captured"), true)
+                        && flag(charge.path("disputed"), false)
                         ? Status.CAPTURED : Status.REVIEW;
             }
             default -> Status.REVIEW;
