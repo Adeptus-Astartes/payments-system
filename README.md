@@ -4,7 +4,7 @@ A Spring Boot service that takes a studio booking from a price quote to a verifi
 
 **Sandbox only.** The Stripe adapter accepts test credentials. Stripe processing and Kafka delivery are disabled by default.
 
-[Run locally](docs/local-setup.md) · [Checkout API](docs/checkout-api.md) · [Stripe webhooks](docs/stripe-webhooks.md) · [Kafka and recovery](docs/kafka-delivery.md)
+[Run locally](docs/local-setup.md) · [Checkout API](docs/checkout-api.md) · [Stripe webhooks](docs/stripe-webhooks.md) · [Kafka and recovery](docs/kafka-delivery.md) · [Monitoring and recovery](docs/operations.md)
 
 ## Try it
 

@@ -2,6 +2,7 @@ package com.squarebeam.payments.provider;
 
 import com.squarebeam.payments.PaymentsApplication;
 import com.stripe.net.Webhook;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -66,6 +67,8 @@ class StripeWebhookTest {
     }
 
     @Test void rejectSpoofedOrOutOfScopeEvents() throws Exception {
+        var failures = app.getBean(MeterRegistry.class).get("payments_webhook_signature_failures").counter();
+        double initial = failures.count();
         int before = count();
         long now = Instant.now().getEpochSecond();
         assertEquals(400, post(EVENT, null));
@@ -81,6 +84,7 @@ class StripeWebhookTest {
         assertEquals(413, post(" ".repeat(262145), null));
         assertEquals(204, signed(EVENT.replace("payment_intent.succeeded", "customer.created")));
         assertEquals(before, count());
+        assertEquals(initial + 6, failures.count());
     }
 
     @Test void rotatingSecretsAndRedeliveryPersistOnlyOneEvent() throws Exception {

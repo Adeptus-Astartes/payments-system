@@ -1,5 +1,6 @@
 package com.squarebeam.payments.provider;
 
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -22,9 +23,9 @@ class StripeConfiguration {
 
     @Bean
     @ConditionalOnProperty(name = "payments.delivery.enabled", havingValue = "true")
-    StripeChargeAudit stripeChargeAudit(JdbcClient jdbc, StripeSandbox stripe,
+    StripeChargeAudit stripeChargeAudit(JdbcClient jdbc, StripeSandbox stripe, MeterRegistry meters,
                                         @Value("${payments.sandbox.account}") String account) {
-        return new StripeChargeAudit(jdbc, stripe, account);
+        return new StripeChargeAudit(jdbc, stripe, account, meters);
     }
 
     @Bean

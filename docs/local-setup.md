@@ -14,6 +14,8 @@ Use this guide to run the browser demo and the Spring API together. For automate
 | Kafka broker | `localhost:9092` | Asynchronous fulfillment |
 | Read-only Kafka UI | [localhost:8082](http://localhost:8082) | Optional inspection |
 
+For Grafana and Prometheus, follow [monitoring and recovery](operations.md) alongside steps 1 and 4. With monitoring enabled, health moves to port 9081.
+
 ## 1. Start the rate limiter
 
 In a checkout of [distributed-rate-limiter](https://github.com/Adeptus-Astartes/distributed-rate-limiter), install the prerequisites from its README and run the standalone Redis and Go service.

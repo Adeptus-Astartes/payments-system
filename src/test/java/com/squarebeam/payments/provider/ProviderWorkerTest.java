@@ -1,6 +1,7 @@
 package com.squarebeam.payments.provider;
 
 import com.squarebeam.payments.payment.PaymentState;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -139,15 +140,23 @@ class ProviderWorkerTest {
         assertEquals(0, captures());
     }
 
+    @Test void unmatchedAuditCaptureIncrementsCounter() {
+        var meters = new SimpleMeterRegistry();
+        new StripeChargeAudit(jdbc, stripe, "acct_unbound", meters).scan();
+        assertEquals(1.0, meters.get("payments_stripe_unmatched_captures").counter().count());
+    }
+
     @Test void chargeAuditResumesAcrossReplicas() {
+        var meters = new SimpleMeterRegistry();
         worker.run();
         server.status = "succeeded";
         worker.run();
-        new StripeChargeAudit(jdbc, stripe, "acct_test").scan();
-        assertEquals("ch_first", jdbc.sql("SELECT after_charge FROM stripe_charge_audit").query(String.class).single());
-        new StripeChargeAudit(jdbc, stripe, "acct_test").scan();
+        new StripeChargeAudit(jdbc, stripe, "acct_test", meters).scan();
+        assertEquals(0.0, meters.get("payments_stripe_unmatched_captures").counter().count());
+        assertEquals("ch_first", jdbc.sql("SELECT after_charge FROM stripe_charge_audit WHERE account='acct_test'").query(String.class).single());
+        new StripeChargeAudit(jdbc, stripe, "acct_test", meters).scan();
         assertTrue(jdbc.sql("""
-                SELECT after_charge IS NULL AND next_page_at > now() + interval '23 hours' FROM stripe_charge_audit
+                SELECT after_charge IS NULL AND next_page_at > now() + interval '23 hours' FROM stripe_charge_audit WHERE account='acct_test'
                 """).query(Boolean.class).single());
         assertEquals(1, captures());
     }
