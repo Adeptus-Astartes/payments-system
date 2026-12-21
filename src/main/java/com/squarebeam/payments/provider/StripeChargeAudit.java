@@ -1,6 +1,8 @@
 package com.squarebeam.payments.provider;
 
 import com.squarebeam.payments.payment.PaymentState;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -10,11 +12,13 @@ import java.util.UUID;
 
 class StripeChargeAudit {
     private static final Logger log = LoggerFactory.getLogger(StripeChargeAudit.class);
+    private final Counter unmatched;
     private final JdbcClient jdbc;
     private final StripeSandbox stripe;
     private final String account;
 
-    StripeChargeAudit(JdbcClient jdbc, StripeSandbox stripe, String account) {
+    StripeChargeAudit(JdbcClient jdbc, StripeSandbox stripe, String account, MeterRegistry meters) {
+        unmatched = meters.counter("payments_stripe_unmatched_captures");
         this.jdbc = jdbc;
         this.stripe = stripe;
         this.account = account;
@@ -48,7 +52,10 @@ class StripeChargeAudit {
                       AND amount_minor = ? AND currency = upper(?))
                     """).params(account, intent, PaymentState.PAID.name(), charge.path("amount_captured").asLong(-1),
                     charge.path("currency").asString("")).query(Boolean.class).single();
-            if (!matched) log.error("Unmatched Stripe capture {} for account {}", last, account);
+            if (!matched) {
+                unmatched.increment();
+                log.error("Unmatched Stripe capture {} for account {}", last, account);
+            }
         }
         boolean more = page.path("has_more").asBoolean();
         if (more && (last == null || last.equals(cursor.get()))) throw new PaymentProvider.Mismatch();

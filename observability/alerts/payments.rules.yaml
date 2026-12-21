@@ -1,0 +1,71 @@
+groups:
+  - name: payments
+    interval: 15s
+    rules:
+      - alert: PaymentsUnavailable
+        expr: up{job="payments"} == 0 or absent(up{job="payments"})
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: Payments metrics endpoint is unreachable
+          description: Check Spring, the observability profile and host.docker.internal port 9081.
+      - alert: PaymentsSnapshotStale
+        expr: (time() - payments_snapshot_timestamp_seconds{job="payments"} > 90) or (up{job="payments"} == 1 unless on(instance) payments_snapshot_timestamp_seconds{job="payments"})
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: Payment database metrics have stopped refreshing
+          description: Check PostgreSQL connectivity and scheduled query errors before interpreting zero counts.
+      - alert: PaymentsProviderStuck
+        expr: payments_provider_overdue{job="payments"} > 0 and on(instance) payments_stripe_enabled{job="payments"} == 1
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: Stripe operations overdue by more than five minutes
+          description: Inspect provider_operations, worker health and account settings. Preserve the provider key.
+      - alert: PaymentsReviewRequired
+        expr: max by (job) ({job="payments",__name__=~"payments_review|payments_webhook_quarantined|payments_fulfillment_blocked"}) > 0
+        for: 30s
+        labels: {severity: warning}
+        annotations:
+          summary: A payment, webhook or fulfillment requires manual review
+          description: Compare the local binding with the Stripe intent and charge before taking action.
+      - alert: PaymentsWebhookOverdue
+        expr: payments_webhook_overdue{job="payments"} > 0
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: Webhook inbox contains work older than five minutes
+          description: Check leases and the matching provider binding. Keep polling enabled.
+      - alert: PaymentsSignatureFailures
+        expr: increase(payments_webhook_signature_failures_total{job="payments"}[5m]) >= 3
+        labels: {severity: warning}
+        annotations:
+          summary: Repeated invalid Stripe signatures
+          description: Check clock drift, signing secret rotation and the raw webhook body.
+      - alert: PaymentsUnmatchedCapture
+        expr: increase(payments_stripe_unmatched_captures_total{job="payments"}[15m]) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: Stripe audit found a capture without a matching paid record
+          description: Compare the audit log charge with the expected merchant, amount and order.
+      - alert: PaymentsDeliveryDelayed
+        expr: max by (instance, job) ({job="payments",__name__=~"payments_outbox_oldest_seconds|payments_delivery_oldest_seconds"}) > 300 and on(instance) payments_delivery_enabled{job="payments"} == 1
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: Capture publication or fulfillment delayed over five minutes
+          description: Check outbox leases, broker health and fulfillment.v1 before replaying.
+      - alert: PaymentsDeliveryFailed
+        expr: max by (job) ({job="payments",__name__=~"payments_outbox_parked|payments_dead_letters_15m"}) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: Parked outbox events or recent consumer dead letters
+          description: Inspect failed_at and delivery_failures. Replay only the original verified outbox row.
+      - alert: PaymentsKafkaLag
+        expr: payments_kafka_lag_records{job="payments"} > 100
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: Kafka consumer lag exceeds 100 records
+          description: Inspect the fulfillment.v1 partitions and Stripe verification latency.

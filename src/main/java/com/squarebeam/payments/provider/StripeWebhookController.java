@@ -1,5 +1,7 @@
 package com.squarebeam.payments.provider;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import com.stripe.exception.SignatureVerificationException;
 import com.stripe.net.Webhook;
 import jakarta.servlet.http.HttpServletRequest;
@@ -30,13 +32,15 @@ class StripeWebhookController {
     private static final Pattern TIMESTAMP = Pattern.compile("(?:^|,)t=(\\d{1,12})(?=,|$)");
     private static final Set<String> TYPES = Set.of("payment_intent.succeeded", "payment_intent.canceled",
             "payment_intent.payment_failed", "payment_intent.processing", "payment_intent.requires_action");
+    private final Counter invalidSignatures;
     private final JdbcClient jdbc;
     private final String account;
     private final List<String> secrets;
     private final JsonMapper json = JsonMapper.builder().build();
 
-    StripeWebhookController(JdbcClient jdbc, @Value("${payments.sandbox.account}") String account,
+    StripeWebhookController(JdbcClient jdbc, MeterRegistry meters, @Value("${payments.sandbox.account}") String account,
                             @Value("${payments.stripe.webhook-secrets}") String secrets) {
+        invalidSignatures = meters.counter("payments_webhook_signature_failures");
         this.jdbc = jdbc;
         this.account = account;
         this.secrets = secrets.isBlank() ? List.of() : List.of(secrets.split(",", -1));
@@ -57,6 +61,7 @@ class StripeWebhookController {
         try {
             String body = UTF_8.newDecoder().decode(ByteBuffer.wrap(raw)).toString();
             if (!verified(body, request.getHeader("Stripe-Signature"))) {
+                invalidSignatures.increment();
                 org.slf4j.LoggerFactory.getLogger(StripeWebhookController.class)
                         .warn("Rejected Stripe webhook signature for account {}", account);
                 return ResponseEntity.badRequest().build();

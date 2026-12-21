@@ -1,0 +1,12 @@
+management:
+  server:
+    address: 127.0.0.1
+    port: ${PAYMENTS_MANAGEMENT_PORT:9081}
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true

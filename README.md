@@ -4,7 +4,7 @@ A Spring Boot service that takes a studio booking from a price quote to a verifi
 
 **Sandbox only.** The Stripe adapter accepts test credentials. Stripe processing and Kafka delivery are disabled by default.
 
-[Run locally](docs/local-setup.md) · [Checkout API](docs/checkout-api.md) · [Stripe webhooks](docs/stripe-webhooks.md) · [Kafka and recovery](docs/kafka-delivery.md)
+[Run locally](docs/local-setup.md) · [Checkout API](docs/checkout-api.md) · [Stripe webhooks](docs/stripe-webhooks.md) · [Kafka and recovery](docs/kafka-delivery.md) · [Monitoring and recovery](docs/operations.md)
 
 ## Try it
 
@@ -20,6 +20,21 @@ mvn verify
 The tests start disposable PostgreSQL and Kafka containers and simulate Stripe locally. You can run them without Stripe credentials, a running demo or a local broker.
 
 For a browser checkout, follow the [local setup guide](docs/local-setup.md). The seeded product is **one hour of studio time for USD 49.00**. Use the [Next.js demo](https://github.com/Adeptus-Astartes/payments-client-demo) to register, create an order and confirm a test card.
+
+### Stripe sandbox test cards
+
+Enter these details in the demo checkout. Use a US billing address if prompted for a ZIP code.
+
+| Field | Successful payment | Declined payment |
+| --- | --- | --- |
+| Card number | `4242 4242 4242 4242` | `4000 0000 0000 0002` |
+| Expiration | `12/34` | `12/34` |
+| CVC | `123` | `123` |
+| Postal code | `12345` | `12345` |
+
+To test a retry, use the declined card first. Stripe returns `card_declined` with the decline code `generic_decline`. The order should remain unpaid. Retry with the successful card and wait for the payment status to reach `PAID`.
+
+See [Stripe’s testing guide](https://docs.stripe.com/testing) for more scenarios.
 
 ## How a purchase completes
 

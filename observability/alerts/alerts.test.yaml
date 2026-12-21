@@ -1,0 +1,45 @@
+rule_files: [payments.rules.yaml]
+evaluation_interval: 15s
+tests:
+  - name: Endpoint tolerates a short interruption and resolves after recovery
+    interval: 15s
+    input_series:
+      - series: 'up{job="payments",instance="local"}'
+        values: '0x4 1'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: PaymentsUnavailable
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: PaymentsUnavailable
+        exp_alerts:
+          - exp_labels: {job: payments, instance: local, severity: critical}
+            exp_annotations:
+              summary: Payments metrics endpoint is unreachable
+              description: Check Spring, the observability profile and host.docker.internal port 9081.
+      - eval_time: 1m15s
+        alertname: PaymentsUnavailable
+        exp_alerts: []
+  - name: Ignore disabled delivery and detect a stuck consumer after publication
+    interval: 15s
+    input_series:
+      - series: 'payments_delivery_oldest_seconds{job="payments",instance="local"}'
+        values: '320x6 0'
+      - series: 'payments_outbox_oldest_seconds{job="payments",instance="local"}'
+        values: '0x7'
+      - series: 'payments_delivery_enabled{job="payments",instance="local"}'
+        values: '0x3 1x3'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: PaymentsDeliveryDelayed
+        exp_alerts: []
+      - eval_time: 1m30s
+        alertname: PaymentsDeliveryDelayed
+        exp_alerts:
+          - exp_labels: {job: payments, instance: local, severity: critical}
+            exp_annotations:
+              summary: Capture publication or fulfillment delayed over five minutes
+              description: Check outbox leases, broker health and fulfillment.v1 before replaying.
+      - eval_time: 1m45s
+        alertname: PaymentsDeliveryDelayed
+        exp_alerts: []
